@@ -1,4 +1,4 @@
 streamlit
 imageio-ffmpeg
-yt-dlp[default]
+yt-dlp[default] --pre
 deno
