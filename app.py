@@ -3,9 +3,12 @@ import re
 import shutil
 import subprocess
 import tempfile
+from urllib.parse import urlparse
 
+import deno
 import imageio_ffmpeg
 import streamlit as st
+import yt_dlp
 
 FFMPEG = shutil.which("ffmpeg") or imageio_ffmpeg.get_ffmpeg_exe()
 
@@ -28,6 +31,37 @@ def atempo_chain(speed):
         speed /= 0.5
     steps.append(speed)
     return ",".join(f"atempo={s:.4f}" for s in steps)
+
+
+SITES = ("youtube.com", "youtu.be", "instagram.com")
+
+
+def is_supported(url):
+    parts = urlparse(url)
+    host = (parts.hostname or "").lower()
+    return parts.scheme in ("http", "https") and any(
+        host == site or host.endswith("." + site) for site in SITES
+    )
+
+
+def fetch_audio(url):
+    """Download the audio of one video. Returns (bytes, title)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        options = {
+            "format": "bestaudio/best",
+            "outtmpl": os.path.join(tmp, "audio.%(ext)s"),
+            "noplaylist": True,
+            "max_filesize": 100 * 1024 * 1024,
+            "js_runtimes": {"deno": {"path": deno.find_deno_bin()}},
+            "quiet": True,
+        }
+        with yt_dlp.YoutubeDL(options) as ydl:
+            info = ydl.extract_info(url, download=True)
+        files = [f for f in os.listdir(tmp) if not f.endswith(".part")]
+        if not files:
+            raise RuntimeError("No audio was downloaded (limit is 100 MB).")
+        with open(os.path.join(tmp, files[0]), "rb") as f:
+            return f.read(), info.get("title") or "audio"
 
 
 @st.cache_data(show_spinner=False, max_entries=5)
@@ -61,27 +95,48 @@ st.set_page_config(page_title="Audinho", page_icon="🎧")
 st.title("🎧 Audinho")
 st.caption("Change your audio's speed and volume")
 
-file = st.file_uploader(
-    "Upload audio",
-    type=["mp3", "wav", "m4a", "aac", "ogg", "opus", "flac", "wma",
-          "aiff", "amr", "webm", "mp4"],
-)
+source = st.radio("Source", ["Upload a file", "Paste a link"], horizontal=True)
 
-if file is None:
-    st.info("Upload a file to start.")
-    st.stop()
+if source == "Upload a file":
+    file = st.file_uploader(
+        "Upload audio or video",
+        type=["mp3", "wav", "m4a", "aac", "ogg", "opus", "flac", "wma",
+              "aiff", "amr", "webm", "mp4", "mov"],
+    )
+    if file is None:
+        st.info("Upload a file to start.")
+        st.stop()
+    data, title, source_id = file.getvalue(), os.path.splitext(file.name)[0], file.file_id
+else:
+    url = st.text_input("YouTube or Instagram link").strip()
+    if st.button("Get audio"):
+        st.session_state.pop("link", None)
+        if not is_supported(url):
+            st.error("Paste a full YouTube or Instagram link, starting with https://")
+        else:
+            try:
+                with st.spinner("Getting audio..."):
+                    st.session_state.link = (*fetch_audio(url), url)
+            except Exception as err:
+                st.error("Couldn't get this video. It may be private, need a login, "
+                         "or the site blocked the request.")
+                st.code(str(err))
+    if "link" not in st.session_state:
+        st.stop()
+    data, title, source_id = st.session_state.link
+    st.success(f"Loaded: {title}")
 
 speed = st.slider("Speed", 0.25, 10.0, 1.0, 0.05, format="%.2fx")
 volume = st.slider("Volume", 0, 1000, 100, 5, format="%d%%")
 
 col1, col2 = st.columns([3, 1])
-default_name = os.path.splitext(file.name)[0] + "_edited"
-name = col1.text_input("File name", default_name, key=f"name_{file.file_id}")
+default_name = title + "_edited"
+name = col1.text_input("File name", default_name, key=f"name_{source_id}")
 fmt = col2.selectbox("Format", list(FORMATS))
 
 try:
     with st.spinner("Processing..."):
-        output = process(file.getvalue(), speed, volume, fmt)
+        output = process(data, speed, volume, fmt)
 except RuntimeError as err:
     st.error("This file couldn't be processed. Check that it contains audio.")
     st.code(str(err))
