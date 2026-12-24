@@ -44,7 +44,7 @@ def is_supported(url):
     )
 
 
-def fetch_audio(url):
+def fetch_audio(url, client=None):
     """Download the audio of one video. Returns (bytes, title)."""
     with tempfile.TemporaryDirectory() as tmp:
         options = {
@@ -55,6 +55,8 @@ def fetch_audio(url):
             "js_runtimes": {"deno": {"path": deno.find_deno_bin()}},
             "quiet": True,
         }
+        if client:
+            options["extractor_args"] = {"youtube": {"player_client": [client]}}
         with yt_dlp.YoutubeDL(options) as ydl:
             info = ydl.extract_info(url, download=True)
         files = [f for f in os.listdir(tmp) if not f.endswith(".part")]
@@ -62,6 +64,15 @@ def fetch_audio(url):
             raise RuntimeError("No audio was downloaded (limit is 100 MB).")
         with open(os.path.join(tmp, files[0]), "rb") as f:
             return f.read(), info.get("title") or "audio"
+
+
+def fetch_with_fallback(url):
+    try:
+        return fetch_audio(url)
+    except yt_dlp.utils.DownloadError:
+        if "instagram.com" in (urlparse(url).hostname or ""):
+            raise
+        return fetch_audio(url, client="web_embedded")
 
 
 @st.cache_data(show_spinner=False, max_entries=5)
@@ -116,7 +127,7 @@ else:
         else:
             try:
                 with st.spinner("Getting audio..."):
-                    st.session_state.link = (*fetch_audio(url), url)
+                    st.session_state.link = (*fetch_with_fallback(url), url)
             except Exception as err:
                 st.error("Couldn't get this video. It may be private, need a login, "
                          "or the site blocked the request.")
