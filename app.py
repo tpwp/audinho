@@ -85,6 +85,48 @@ def process(data, speed, volume, fmt):
             return f.read()
 
 
+
+def get_duration(data):
+    """Return media duration in seconds using FFmpeg's input probe output."""
+    with tempfile.NamedTemporaryFile(suffix=".media", delete=False) as temp:
+        temp.write(data)
+        temp_path = temp.name
+    try:
+        result = subprocess.run(
+            [FFMPEG, "-i", temp_path, "-f", "null", "-"],
+            capture_output=True,
+            text=True,
+        )
+        match = re.search(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)", result.stderr)
+        if not match:
+            raise RuntimeError("Couldn't detect the audio duration.")
+        hours, minutes, seconds = match.groups()
+        return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+    finally:
+        os.remove(temp_path)
+
+
+@st.cache_data(show_spinner=False, max_entries=5)
+def trim_audio(data, start, end, fmt):
+    """Trim an already-processed audio file using final-output timestamps."""
+    with tempfile.TemporaryDirectory() as tmp:
+        src = os.path.join(tmp, "processed_input")
+        out = os.path.join(tmp, f"trimmed.{fmt}")
+        with open(src, "wb") as f:
+            f.write(data)
+
+        filters = f"atrim=start={start:.3f}:end={end:.3f},asetpts=PTS-STARTPTS"
+        cmd = [
+            FFMPEG, "-y", "-i", src, "-vn", "-filter:a", filters,
+            *FORMATS[fmt][1], out
+        ]
+        result = subprocess.run(cmd, capture_output=True)
+        if result.returncode != 0:
+            raise RuntimeError(result.stderr.decode(errors="ignore")[-600:])
+
+        with open(out, "rb") as f:
+            return f.read()
+
 def clean_name(name):
     name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "", name).strip(" .")
     return name or "edited_audio"
@@ -143,13 +185,50 @@ except RuntimeError as err:
     st.code(str(err))
     st.stop()
 
-st.audio(output, format=FORMATS[fmt][0])
+st.subheader("✂️ Trim Audio")
+try:
+    output_duration = get_duration(output)
+    st.caption(
+        f"Processed audio length: {int(output_duration // 60):02d}:"
+        f"{output_duration % 60:05.2f}"
+    )
 
-final_name = f"{clean_name(name)}.{fmt}"
-st.download_button(
-    f"Download {final_name}",
-    data=output,
-    file_name=final_name,
-    mime=FORMATS[fmt][0],
-    type="primary",
-)
+    trim_col1, trim_col2 = st.columns(2)
+    start_time = trim_col1.number_input(
+        "Start time (seconds)",
+        min_value=0.0,
+        max_value=max(0.0, output_duration - 0.1),
+        value=0.0,
+        step=0.1,
+        format="%.2f",
+    )
+    end_time = trim_col2.number_input(
+        "End time (seconds)",
+        min_value=0.1,
+        max_value=max(0.1, output_duration),
+        value=float(output_duration),
+        step=0.1,
+        format="%.2f",
+    )
+
+    if start_time >= end_time:
+        st.warning("End time must be greater than start time.")
+        st.stop()
+
+    with st.spinner("Applying trim..."):
+        final_output = trim_audio(output, start_time, end_time, fmt)
+
+    st.caption("Preview of your final trimmed audio")
+    st.audio(final_output, format=FORMATS[fmt][0])
+
+    final_name = f"{clean_name(name)}.{fmt}"
+    st.download_button(
+        f"Download {final_name}",
+        data=final_output,
+        file_name=final_name,
+        mime=FORMATS[fmt][0],
+        type="primary",
+    )
+except RuntimeError as err:
+    st.error("This audio couldn't be trimmed.")
+    st.code(str(err))
