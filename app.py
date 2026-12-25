@@ -127,6 +127,26 @@ def trim_audio(data, start, end, fmt):
         with open(out, "rb") as f:
             return f.read()
 
+def copy_value(source_key, target_key):
+    st.session_state[target_key] = st.session_state[source_key]
+
+
+def slider_with_input(label, key, low, high, default, step, fmt):
+    """A slider and a number box that always show the same value."""
+    slider_key, input_key = f"{key}_slider", f"{key}_input"
+    st.session_state.setdefault(slider_key, default)
+    st.session_state.setdefault(input_key, default)
+
+    left, right = st.columns([3, 1], vertical_alignment="bottom")
+    left.slider(label, low, high, step=step, format=fmt, key=slider_key,
+                on_change=copy_value, args=(slider_key, input_key))
+    right.number_input(f"Type {label.lower()}", low, high, step=step,
+                       format=fmt.replace("x", "").replace("%%", ""),
+                       key=input_key,
+                       on_change=copy_value, args=(input_key, slider_key))
+    return st.session_state[slider_key]
+
+
 def clean_name(name):
     name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "", name).strip(" .")
     return name or "edited_audio"
@@ -169,8 +189,8 @@ else:
     data, title, source_id = st.session_state.link
     st.success(f"Loaded: {title}")
 
-speed = st.slider("Speed", 0.25, 10.0, 1.0, 0.05, format="%.2fx")
-volume = st.slider("Volume", 0, 1000, 100, 5, format="%d%%")
+speed = slider_with_input("Speed", "speed", 0.1, 10.0, 1.0, 0.05, "%.2fx")
+volume = slider_with_input("Volume (%)", "volume", 0, 500, 100, 5, "%d%%")
 
 col1, col2 = st.columns([3, 1])
 default_name = title + "_edited"
